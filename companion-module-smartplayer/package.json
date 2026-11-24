@@ -1,0 +1,34 @@
+{
+	"name": "smartplayer",
+	"version": "1.0.0",
+	"main": "main.js",
+	"type": "module",
+	"manufacturer": "SmartChoice",
+	"product": [
+		"Smart Player"
+	],
+	"shortname": "smartplayer",
+	"description": "Controlo do Smart Player (playout de video para palco) pela API do motor: tempo restante, estado e comandos",
+	"keywords": [
+		"video",
+		"playout",
+		"stage",
+		"countdown",
+		"websocket"
+	],
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/sharillas/Smart-Player.git"
+	},
+	"engines": {
+		"node": "^22.20"
+	},
+	"scripts": {
+		"test": "node --test",
+		"package": "powershell -NoProfile -ExecutionPolicy Bypass -File build-pack.ps1"
+	},
+	"dependencies": {
+		"@companion-module/base": "~1.14.0"
+	}
+}

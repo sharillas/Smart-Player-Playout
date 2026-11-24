@@ -1,0 +1,28 @@
+{
+	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+	"type": "connection",
+	"id": "smartplayer",
+	"name": "Smartchoice: Smart Player",
+	"shortname": "smartplayer",
+	"description": "Controlo do Smart Player (playout de video para palco) pela API do motor: tempo restante, estado e comandos",
+	"version": "0.0.0",
+	"license": "MIT",
+	"repository": "git+https://github.com/sharillas/Smart-Player.git",
+	"bugs": "https://github.com/sharillas/Smart-Player/issues",
+	"maintainers": [
+		{
+			"name": "Nelson Teixeira",
+			"email": "smartchoice@example.com"
+		}
+	],
+	"runtime": {
+		"type": "node22",
+		"api": "nodejs-ipc",
+		"apiVersion": "1.14.0",
+		"entrypoint": "../main.js"
+	},
+	"legacyIds": [],
+	"manufacturer": "SmartChoice",
+	"products": ["Smart Player"],
+	"keywords": ["video", "playout", "stage", "countdown", "websocket"]
+}

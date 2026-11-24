@@ -1,0 +1,16 @@
+build/
+out/
+dist/
+third_party/
+.vs/
+.vscode/
+*.user
+CMakeUserPresets.json
+*.dmp
+
+# Registo local da execucao de planos
+.superpowers/
+
+# Ficheiros de clientes para analise (podem ter varios GB)
+tests/NotchLC/
+tests/fixtures/client/

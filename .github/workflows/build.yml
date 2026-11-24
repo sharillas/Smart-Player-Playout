@@ -1,0 +1,166 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+# Publicação: quando a VERSION do CMakeLists.txt sobe num push para main e ainda
+# não existe a release vX.Y.Z, a CI cria-a com o instalador => o Studio instalado
+# oferece a atualização.
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    name: Testes do núcleo (Linux, ASan/UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSMARTPLAYER_BUILD_STUDIO=OFF
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+      - name: Compilar
+        run: cmake --build build --parallel
+      - name: Testar
+        run: ctest --test-dir build --output-on-failure
+      - name: Traduções PT completas
+        run: python3 scripts/translations.py --check
+
+  windows:
+    name: Windows (motor, watchdog, Studio)
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: 'win64_msvc2022_64'
+          cache: true
+
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/fetch-deps.ps1') }}-v1
+
+      - name: Descarregar FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-deps.ps1
+
+      - name: Configurar
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Compilar
+        run: cmake --build build --config Release --parallel
+
+      - name: Testar
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Empacotar
+        shell: pwsh
+        run: |
+          $out = "dist/SmartPlayer"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item build/bin/*.exe $out
+          Copy-Item build/bin/*.dll $out
+          # Os executáveis de teste (smartplayer_*_tests.exe) não vão no instalador.
+          Remove-Item "$out/smartplayer_*_tests.exe" -ErrorAction SilentlyContinue
+          windeployqt --release --no-compiler-runtime "$out/smartplayer-studio.exe"
+          # Runtime do Visual C++ junto dos executáveis (não é preciso instalar o VC++ Redistributable).
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $crtDir = & $vswhere -latest -products * -find "VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT\vcruntime140.dll" |
+              ForEach-Object { Split-Path $_ } | Sort-Object | Select-Object -Last 1
+          if (-not $crtDir) { throw "Runtime do Visual C++ não encontrado" }
+          Write-Host "CRT: $crtDir"
+          Copy-Item "$crtDir\*.dll" $out
+          Copy-Item README.md $out
+          New-Item -ItemType Directory -Force -Path dist/symbols | Out-Null
+          Copy-Item build/bin/*.pdb dist/symbols -ErrorAction SilentlyContinue
+
+      - name: Versão
+        id: version
+        shell: pwsh
+        run: |
+          $m = Select-String -Path CMakeLists.txt -Pattern 'VERSION (\d+\.\d+\.\d+)' | Select-Object -First 1
+          $v = $m.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "A tag $env:GITHUB_REF_NAME não corresponde à versão do CMakeLists.txt ($v)"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          # Já existe release para esta versão?
+          $publish = "false"
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v$v" --silent 2>$null
+            if ($LASTEXITCODE -ne 0) { $publish = "true" }
+          }
+          $global:LASTEXITCODE = 0
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+          Write-Host "Versão $v; publicar release: $publish"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Criar instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $v = "${{ steps.version.outputs.version }}"
+          & $iscc "/DAppVersion=$v" "/DSourceDir=$PWD\dist\SmartPlayer" "/DOutputDir=$PWD\dist\installer" installer\smartplayer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou" }
+          $exe = "dist/installer/Smart-Player-Setup-$v.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Smart-Player-Setup-$v.exe" | Out-File -Encoding ascii -NoNewline "$exe.sha256"
+          # Cópia com o nome antigo: as versões até à 0.8.2 só procuram SmartPlayer-Setup-*.exe.
+          Copy-Item $exe "dist/installer/SmartPlayer-Setup-$v.exe"
+          "$hash  SmartPlayer-Setup-$v.exe" | Out-File -Encoding ascii -NoNewline "dist/installer/SmartPlayer-Setup-$v.exe.sha256"
+
+      - name: Publicar build
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPlayer-windows-x64
+          path: dist/SmartPlayer
+
+      - name: Publicar instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPlayer-Setup
+          path: dist/installer
+
+      - name: Notas da versão (mensagem do commit, mostrada no Studio)
+        if: steps.version.outputs.publish == 'true'
+        shell: pwsh
+        run: |
+          $msg = git log -1 --pretty=%B
+          $lines = $msg -split "`n" | Where-Object { $_ -notmatch '^(Co-Authored-By|Claude-Session):' }
+          ($lines -join "`n").Trim() | Out-File -Encoding utf8 release_notes.md
+
+      - name: Criar release vX.Y.Z (versão nova)
+        if: steps.version.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Smart Player ${{ steps.version.outputs.version }}
+          files: |
+            dist/installer/Smart-Player-Setup-*.exe
+            dist/installer/Smart-Player-Setup-*.exe.sha256
+            dist/installer/SmartPlayer-Setup-*.exe
+            dist/installer/SmartPlayer-Setup-*.exe.sha256
+          body_path: release_notes.md
+
+      - name: Publicar símbolos (para analisar crashes)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPlayer-symbols
+          path: dist/symbols
